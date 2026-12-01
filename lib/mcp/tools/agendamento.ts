@@ -122,7 +122,11 @@ export const crmListEventTypes: McpToolDefinition<typeof tiposShape> = {
     "Lista vazia significa que ninguém cadastrou o que a organização atende: não invente atendimento, " +
     "avise que alguém da equipe confirma. " +
     "`precisa_confirmacao: true` muda o que você diz depois de marcar — o horário fica reservado " +
-    "AGUARDANDO a pessoa confirmar, não confirmado.",
+    "AGUARDANDO a pessoa confirmar, não confirmado. " +
+    "`profissionais`, quando vier, é quem atende aquele tipo — se tiver mais de um, apresente os " +
+    "nomes e pergunte a preferência (ou sugira o mais próximo disponível) antes de consultar horário; " +
+    "o `owner_user_id` escolhido vai em `crm_find_free_slots`/`crm_book_appointment`. Campo ausente ou " +
+    "vazio não significa 'ninguém atende' — pode ser que não haja restrição cadastrada; não invente nome.",
   inputSchema: tiposShape,
   category: "read",
   requiresRole: "agent",
@@ -157,6 +161,9 @@ export const crmListEventTypes: McpToolDefinition<typeof tiposShape> = {
           ? { external_provider: t.external_provider, external_id: t.external_id, external_connection_id: t.external_connection_id }
           : {}),
         ...(t.servico ? { servico: t.servico } : {}),
+        ...(t.profissionais?.length
+          ? { profissionais: t.profissionais.map((p) => ({ owner_user_id: p.id, nome: p.nome })) }
+          : {}),
       })),
     };
   },

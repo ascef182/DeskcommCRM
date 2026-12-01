@@ -1,6 +1,7 @@
 import { googleRpc } from "./google/sync-store";
 import { consultarServico, lerServico, type DisponibilidadeDoServico } from "./servicos/consulta";
 import { lerCorposDoLembrete, lerDegrausSemLink } from "./lembretes";
+import { rotulosDosResponsaveisDaAgenda } from "./rotulos-dos-responsaveis";
 import { RECUSA_DE_TIPO_EXTERNO } from "./autoridade";
 import { agendaAuthority, AMIGO_CONTEXT_REQUIRED, providerContext } from "@/lib/amigo/agenda";
 /**
@@ -1315,6 +1316,12 @@ export interface TipoDeAtendimento {
   /** Preço padrão em centavos, ou null quando o negócio digita na hora. */
   precoPadraoCents: number | null;
   servico?: { booking_mode: string; capacity: number | null; revision: number; publication_mode: string };
+  /**
+   * Quem atende este tipo (`calendar_service_professionals`, só membros
+   * ativos). Ausente/vazio = qualquer um atende ou ninguém foi marcado — a IA
+   * não deve inventar nome de profissional nesse caso.
+   */
+  profissionais?: { id: string; nome: string }[];
 }
 
 export type ResultadoDosTipos =
@@ -1379,6 +1386,8 @@ export async function listaTiposDeAtendimento(
     };
   }
 
+  const profissionaisPorTipo = await profissionaisHabilitadosPorTipo(supabase, organizationId);
+
   return {
     ok: true,
     ...providerContext(autoridade),
@@ -1420,6 +1429,49 @@ export async function listaTiposDeAtendimento(
           : Number(t.default_price_cents),
       ...(t.service_enabled ? { servico: { booking_mode: String(t.booking_mode), capacity: t.service_capacity == null ? null : Number(t.service_capacity),
         revision: Number(t.service_revision), publication_mode: String(t.service_publication_mode) } } : {}),
+      ...(profissionaisPorTipo.get(String(t.id))?.length
+        ? { profissionais: profissionaisPorTipo.get(String(t.id)) }
+        : {}),
     })),
   };
+}
+
+/**
+ * Quem atende cada tipo, só membros ativos (`revoked_at is null`). Erro de
+ * leitura aqui degrada para "sem profissionais marcados" — a lista de tipos
+ * em si não pode falhar por causa de um enriquecimento opcional (ver
+ * `profissionais` em `TipoDeAtendimento`).
+ */
+async function profissionaisHabilitadosPorTipo(
+  supabase: SupabaseClient,
+  organizationId: string,
+): Promise<Map<string, { id: string; nome: string }[]>> {
+  const { data: linhas } = await supabase
+    .from("calendar_service_professionals")
+    .select("event_type_id, user_id")
+    .eq("organization_id", organizationId);
+  if (!linhas?.length) return new Map();
+
+  const idsConsiderados = [...new Set(linhas.map((l) => String(l.user_id)))];
+  const { data: ativos } = await supabase
+    .from("user_organizations")
+    .select("user_id")
+    .eq("organization_id", organizationId)
+    .in("user_id", idsConsiderados)
+    .is("revoked_at", null);
+  const idsAtivos = (ativos ?? []).map((a) => String(a.user_id));
+  if (!idsAtivos.length) return new Map();
+
+  const identidades = await rotulosDosResponsaveisDaAgenda(idsAtivos);
+  const porTipo = new Map<string, { id: string; nome: string }[]>();
+  for (const linha of linhas) {
+    const userId = String(linha.user_id);
+    const identidade = identidades.get(userId);
+    if (!identidade) continue; // revogado ou fora da lista ativa
+    const tipoId = String(linha.event_type_id);
+    const lista = porTipo.get(tipoId) ?? [];
+    lista.push({ id: userId, nome: identidade.display_label });
+    porTipo.set(tipoId, lista);
+  }
+  return porTipo;
 }
